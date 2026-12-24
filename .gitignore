@@ -1,0 +1,16 @@
+# Real material never goes in this repo. Only made-up fixtures in tests/fixtures/.
+private/
+*.toml
+!pyproject.toml
+*.sqlite
+*.sqlite3
+*.db
+*-sanitized.txt
+*-lab.md
+*-restored.md
+*.docx
+*.vtt
+.env
+__pycache__/
+*.pyc
+.venv/
