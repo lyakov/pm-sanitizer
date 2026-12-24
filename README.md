@@ -44,13 +44,29 @@ python pm_sanitizer.py meeting C:\path\to\meeting.md --out both --title "Weekly 
 
 The tool stops and asks when it finds:
 
-- a speaker who is not in `people.toml`: type a role label, or press Enter for "Unknown Speaker" (numbered if there is more than one);
+- a speaker who is not in `people.toml`: type a new role label, `s` if it is someone already listed under another spelling, or press Enter for "Unknown Speaker" (numbered if there is more than one);
 - a first name that is also a word ("Will") at the start of a sentence: it shows the use between `>>` and `<<`, you answer name or word;
-- anything the leak check flags: make it a person, a term (with a generic word), allow it always, or keep it for this run only.
+- capitalised words that also appear in lower case in the same meeting ("Council" and "council"): it lists them together, and you allow them all or go one by one;
+- anything else the leak check flags. Your choices:
+  - `s` same as a listed person: for a misheard or short name ("Danna", "Bo"). It is saved as an alias, so it is replaced in every later meeting. A short name that two listed people share ("Lund") is only used for this run, and you are asked again next time;
+  - `p` a new person, with a role label no one else has (the label may not contain the name);
+  - `t` a term, with a generic word (systems, programs, organizations);
+  - `a` allow always (saved in `allow.toml`), `k` keep for this run only, `q` quit.
 
 Nothing is written until every item is resolved. `--no-prompt` stops instead of asking.
 
 Outputs go next to the input: `meeting-sanitized.txt` (trashcan-ai) and `meeting-lab.md` (mac-mini-ai-lab). Times are relative to the first turn (`0:00`, `1:57`). The title line holds the run ID, for example `[R-20261224-120049-987f]`. Read the output once before copying it anywhere.
+
+## First run on real data
+
+Expect the first real meeting to take 15 to 30 minutes of answers. Many items come up: real names, names the transcription misheard, ordinary words with capitals, and abbreviations.
+
+Every answer except "keep this run" is saved in your private folder, so the next meeting from the same group asks far fewer questions. Tips:
+
+- Run `check` first to see the full list without answering anything.
+- Add the people you meet often to the roster and run `import-roster` again before the first meeting. That is quicker than labelling them one at a time.
+- When a misheard name ("Danna", "Dena") is a listed person, use `s`. When in doubt about who it is, use `k` and fix the list later.
+- Allow harmless abbreviations always (`a`). Make system and program names terms (`t`), because they can identify your organization.
 
 ## Put real names back
 

@@ -86,3 +86,15 @@ Commands: `runs` (list past runs), `restore` (finds the key from the run ID in t
 **Risk accepted with stable labels:** anyone holding several sanitized notes can tell that "Partner Integration Lead" is the same person in all of them, without the key. Real names still need the key.
 
 All design questions are decided. Next: build, with made-up test transcripts, in the public `lyakov/pm-sanitizer` repository.
+
+## Changes in 0.2
+
+| Change | Why |
+|---|---|
+| `s` (same as a listed person) in the leak check and at the speaker prompt; saved as `[[alias]]` entries appended to `people.toml` | Misheard names ("Danna") and other spellings of a speaker can be tied to one person once, without breaking unique labels. Appending keeps hand edits. |
+| A short name two listed people share ("Lund") is never replaced by a guess; the user picks the person for this run only | A guess could put words in the wrong person's mouth in the restored notes. |
+| Capitalised words also seen in lower case in the same meeting are offered as one batch | First runs flagged many ordinary words one at a time. Names such as "Will" are never in the batch. |
+| Capitalised words at the start of a sentence are now checked: flagged unless they are common sentence starters or appear in lower case elsewhere | 0.1 skipped them, so "Hugh said..." would have passed. Found while building 0.2. |
+| New labels may not be taken and may not contain the person's name | A label with the name would leave the name in the output and loop the check. |
+| AI, SME, SMEs, FAQ always allowed | Common and harmless. |
+

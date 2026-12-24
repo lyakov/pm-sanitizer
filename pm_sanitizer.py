@@ -27,7 +27,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 RUN_RE = re.compile(r"\bR-\d{8}-\d{6}-[0-9a-f]{4}\b")
 
 # First names that are also ordinary English words: never replaced blindly.
@@ -45,7 +45,24 @@ BUILTIN_ALLOW = {
     "January", "February", "March", "April", "May", "June", "July", "August", "September",
     "October", "November", "December", "English", "Spanish", "Russian", "Excel", "Word", "PDF",
     "Q1", "Q2", "Q3", "Q4", "UI", "UAT", "QA", "API", "ID", "IDs", "URL", "VPN", "SSO", "PIN", "FYI", "ETA",
+    "AI", "SME", "SMEs", "FAQ",
 }
+# Common words that start spoken sentences. Any other capitalised word at the start of a
+# sentence is flagged unless it also appears in lower case in the same transcript.
+SENTENCE_STARTERS = set("""
+A About Absolutely Actually After Again Agreed All Alright Also An And Another Any Anyone Anything Anyway
+Are As At Awesome Basically Be Because Before Both But By Can Certainly Cool Correct Could Definitely
+Did Do Does Done Each Either Even Every Everybody Everyone Everything Exactly Fine First For From
+Generally Go Good Got Great Had Has Have He Hello Her Here Hey Hi His Hmm Honestly How However If In
+Is It Its Just Last Let Like Look Maybe Me Meanwhile Mhm Might Mm Most Much Must My Next No Nobody
+None Nope Nor Not Nothing Now Of Oh Ok On Once One Only Or Other Otherwise Our Overall Perfect Please
+Probably Quick Quickly Really Regarding Right Second See Shall She Should Since So Some Somebody
+Someone Something Sorry Sounds Still Sure Thank Thanks That The Their Them Then There These They
+Third This Those Though To Today Tomorrow Too True Two Uh Um Unless Until Up Us We Well Were What
+Whatever When Where Whether Which While Who Why With Without Would Wow Yeah Yep Yes Yesterday Yet
+You Your
+""".split())
+
 # Titles that point to one person in an organisation: a generic role is used instead.
 UNIQUE_TITLE_WORDS = ("chief", "cio", "ciso", "cto", "cfo", "coo", "ceo", "commissioner", "deputy commissioner",
                       "director", "head of", "president", "general counsel", "secretary")
@@ -83,7 +100,15 @@ class Lists:
 
     def __init__(self, home):
         self.home = home
-        self.people = load_toml(home / "people.toml").get("person", [])
+        data = load_toml(home / "people.toml")
+        self.people = data.get("person", [])
+        by_name = {p.get("name"): p for p in self.people}
+        for al in data.get("alias", []):   # added by [s]ame-as answers; appended so hand edits survive
+            p = by_name.get(al.get("name"))
+            if p is None:
+                sys.exit(f"people.toml: alias {al.get('form')!r} points to {al.get('name')!r}, who is not listed")
+            p.setdefault("aliases", []).append(al["form"])
+        self.run_names = {}       # form -> label, for this run only (a short name two people share)
         self.terms = dict(load_toml(home / "terms.toml").get("terms", {}))
         self.allow = set(load_toml(home / "allow.toml").get("words", []))
         self.amb = {}             # (turn, form, n-th sentence-start use) -> True if a name, False if a word
@@ -105,6 +130,25 @@ class Lists:
         for real, gen in self.terms.items():
             by.setdefault(gen.lower(), []).append(real)
         return {g: r for g, r in by.items() if len(r) > 1}
+
+    def label_owner(self, label):
+        for p in self.people:
+            if p["label"].strip().lower() == label.strip().lower():
+                return p["name"]
+        return None
+
+    def add_alias(self, form, person):
+        person.setdefault("aliases", []).append(form)
+        with open(self.home / "people.toml", "a", encoding="utf-8") as f:
+            f.write(f"\n[[alias]]\nform = {q(form)}\nname = {q(person['name'])}\n")
+
+    def find_people(self, text):
+        t = text.strip()
+        if not t:
+            return []
+        rx = re.compile(r"\b" + re.escape(t), re.I)   # match at the start of a word: "bo" finds "Bo Kim", not "Harbor"
+        return [p for p in self.people if rx.search(p["name"]) or rx.search(p["label"])
+                or any(rx.search(a) for a in p.get("aliases", []))]
 
     def add_person(self, name, label, aliases=()):
         p = {"name": name, "label": label, "aliases": list(aliases)}
@@ -129,8 +173,23 @@ class Lists:
         path.write_text("# Words the leak check may keep.\nwords = [\n" + "".join(f"  {q(w)},\n" for w in words) + "]\n",
                         encoding="utf-8")
 
+    def shared_forms(self):
+        """Short forms (a first or last name) that more than one listed person has."""
+        owners = {}
+        for f, lab, _ in self._forms():
+            owners.setdefault(f, set()).add(lab)
+        return {f: labs for f, labs in owners.items() if len(labs) > 1}
+
     def forms(self):
-        """(text form, label, ambiguous) for every way a person can appear, longest first."""
+        """(text form, label, ambiguous) for every way a person can appear, longest first.
+        A form that two people share ("Kim") is left out unless the user picked the person
+        for this run: it is never guessed."""
+        shared = self.shared_forms()
+        out = [(f, lab, amb) for f, lab, amb in self._forms() if f not in shared]
+        out += [(f, lab, False) for f, lab in self.run_names.items()]
+        return sorted(out, key=lambda x: -len(x[0]))
+
+    def _forms(self):
         out = []
         for p in self.people:
             name, lab = p["name"].strip(), p["label"].strip()
@@ -143,7 +202,7 @@ class Lists:
                 f = f.strip()
                 if f:
                     out.append((f, lab, f.lower() in AMBIGUOUS_NAMES))
-        return sorted(out, key=lambda x: -len(x[0]))
+        return list(dict.fromkeys(out))
 
     def speaker_label(self, raw):
         """'Okafor, Dana (Example Org)' or 'Dana Okafor' -> label, or None."""
@@ -274,6 +333,7 @@ def label_words(lists):
 def leak_check(turn_texts, lists):
     """Return {token: (kind, [(turn index, snippet)])} for anything that may identify someone."""
     ok = BUILTIN_ALLOW | lists.allow | label_words(lists)
+    lower = set(re.findall(r"\b[a-z][a-z'-]*\b", " ".join(turn_texts)))
     flags = {}
 
     def add(tok, kind, i, text, pos):
@@ -281,6 +341,7 @@ def leak_check(turn_texts, lists):
         flags.setdefault(tok, (kind, []))[1].append((i, snip))
 
     names = {f for f, _, _ in lists.forms()}
+    shared = {f: labs for f, labs in lists.shared_forms().items() if f not in lists.run_names}
     kept = sorted((t for t in lists.allow if not t.isalpha()), key=len, reverse=True)
     for i, text in enumerate(turn_texts):
         for t in kept:   # a kept code like "AB-12" must not raise "AB" again
@@ -289,6 +350,12 @@ def leak_check(turn_texts, lists):
             for m in word_re(f).finditer(text):
                 if f.lower() not in AMBIGUOUS_NAMES:
                     add(f, "listed name still present", i, text, m.start())
+        for f, labs in shared.items():
+            if f in lists.allow:
+                continue
+            for m in word_re(f).finditer(text):
+                add(f, f"name shared by {len(labs)} listed people ({', '.join(sorted(labs))}): which one?",
+                    i, text, m.start())
         for kind, rx in LEAK_PATTERNS:
             for m in rx.finditer(text):
                 if m.group(0) not in ok:
@@ -301,7 +368,13 @@ def leak_check(turn_texts, lists):
                 add(m.group(0), "word with inner capitals (a product or a name?)", i, text, m.start())
         for m in re.finditer(r"\b[A-Z][a-z]+(?:[-'][A-Z]?[a-z]+)?\b", text):
             w = m.group(0)
-            if w in ok or sentence_start(text, m.start()):
+            if w in ok or w in names or w in shared:
+                continue
+            if sentence_start(text, m.start()):
+                if w in SENTENCE_STARTERS or w.lower() in lower:
+                    continue
+                add(w, "capitalised word at the start of a sentence, never in lower case (a name?)",
+                    i, text, m.start())
                 continue
             add(w, "capitalised word mid-sentence (a name?)", i, text, m.start())
     return flags
@@ -336,6 +409,57 @@ def ask(prompt, choices):
             return a
 
 
+def pick_person(lists):
+    """Ask for part of a name or label; return the chosen person, or None."""
+    while True:
+        t = input("    Part of their name or label (Enter = back): ").strip()
+        if not t:
+            return None
+        hits = lists.find_people(t)
+        if not hits:
+            print("    No listed person matches.")
+            continue
+        for n, p in enumerate(hits[:9], 1):
+            print(f"     {n}. {p['name']} ({p['label']})")
+        a = input("    Number (Enter = search again): ").strip()
+        if a.isdigit() and 1 <= int(a) <= min(9, len(hits)):
+            return hits[int(a) - 1]
+
+
+def label_problem(lists, lab, name):
+    """Why a new label cannot be used, or None."""
+    owner = lists.label_owner(lab)
+    if owner is not None:
+        return (f"{lab!r} is already {owner}'s label. Labels must be unique. "
+                "If this is the same person, go back and choose [s]ame.")
+    words = {w.lower() for w in re.findall(r"[A-Za-z][A-Za-z'-]+", name) if len(w) > 1}
+    if words & {w.lower() for w in re.findall(r"[A-Za-z][A-Za-z'-]+", lab)}:
+        return f"{lab!r} contains part of the name. Use a role, for example 'Grants Lead'."
+    return None
+
+
+def ask_new_label(lists, name):
+    """A role label no one else has; '' if the user gives up."""
+    while True:
+        lab = input("    Role label: ").strip()
+        if not lab:
+            return ""
+        problem = label_problem(lists, lab, name)
+        if problem is None:
+            return lab
+        print("    " + problem)
+        continue
+
+
+def likely_words(flags, all_text):
+    """Capitalised words that also appear in lower case in this transcript ("Council" and
+    "council"). First names that are also words ("Will") are never included."""
+    lower = set(re.findall(r"\b[a-z][a-z'-]+\b", all_text))
+    return sorted(tok for tok, (kind, _) in flags.items()
+                  if kind.startswith("capitalised word") and tok.lower() in lower
+                  and tok.lower() not in AMBIGUOUS_NAMES)
+
+
 def resolve_speakers(turns, lists, no_prompt):
     labels, unknown_n = {}, 0
     for raw in dict.fromkeys(t["who"] for t in turns):
@@ -346,7 +470,22 @@ def resolve_speakers(turns, lists, no_prompt):
         if no_prompt:
             sys.exit(f"Speaker not in people.toml: {raw!r}. Add them, or run without --no-prompt.")
         print(f"\nSpeaker not in your list: {raw}")
-        a = input("  Role label for this person (Enter = Unknown Speaker): ").strip()
+        while True:
+            a = input("  Role label for this person, s = same as a listed person, Enter = Unknown Speaker: ").strip()
+            if a.lower() == "s":
+                person = pick_person(lists)
+                if person:
+                    lists.add_alias(raw, person)
+                    a = person["label"]
+                    labels[raw] = a
+                    break
+                continue
+            if a and label_problem(lists, a, re.sub(r"\s*\([^)]*\)\s*$", "", raw)):
+                print("  " + label_problem(lists, a, re.sub(r"\s*\([^)]*\)\s*$", "", raw)))
+                continue
+            break
+        if raw in labels:
+            continue
         if a:
             name = re.sub(r"\s*\([^)]*\)\s*$", "", raw).strip()
             m = re.match(r"^([^,]+),\s*(.+)$", name)
@@ -388,6 +527,16 @@ def sanitize(path, lists, no_prompt, title):
         if not flags:
             break
         print(f"\nLeak check: {len(flags)} item(s) to resolve (shown here only, never saved).")
+        words = [] if no_prompt else likely_words(flags, " ".join(texts))
+        if words:
+            print(f"\n{len(words)} capitalised word(s) that also appear in lower case in this meeting, "
+                  "so they are probably ordinary words:")
+            print("  " + ", ".join(words))
+            a = ask("  [a]llow all always  [o]ne by one: ", {"a", "o"})
+            if a == "a":
+                for w in words:
+                    lists.add_allow(w)
+                continue
         if no_prompt:
             for tok, (kind, hits) in sorted(flags.items()):
                 print(f"  {tok!r}: {kind}, {len(hits)} time(s)")
@@ -397,11 +546,20 @@ def sanitize(path, lists, no_prompt, title):
             for _, snip in hits[:3]:
                 print(f"     ...{snip}...")
             while True:   # every flag must end resolved; nothing is written while one is open
-                a = ask("  [p]erson  [t]erm  [a]llow always  [k]eep this run  [q]uit: ", {"p", "t", "a", "k", "q"})
+                a = ask("  [s]ame as a listed person  [p]erson (new)  [t]erm  [a]llow always  [k]eep this run  [q]uit: ",
+                        {"s", "p", "t", "a", "k", "q"})
                 if a == "q":
                     sys.exit("Stopped. Nothing was written.")
-                if a == "p":
-                    lab = input("    Role label: ").strip()
+                if a == "s":
+                    person = pick_person(lists)
+                    if person:
+                        if tok in lists.shared_forms():
+                            lists.run_names[tok] = person["label"]   # shared short name: this run only
+                        else:
+                            lists.add_alias(tok, person)
+                        break
+                elif a == "p":
+                    lab = ask_new_label(lists, tok)
                     if lab:
                         lists.add_person(tok, lab)
                         break
@@ -548,6 +706,14 @@ def cmd_import_roster(a):
     if flagged:
         print(f"{len(flagged)} title(s) that point to one person became 'Executive...'. Edit people.toml to pick "
               "generic roles you like (for example 'Security Lead').")
+    lists = Lists(home)
+    risky = sorted({p["label"] for p in lists.people
+                    if re.search(r"\b[A-Z][A-Z&]{1,7}\b|&", p["label"]) and p["label"] not in BUILTIN_ALLOW})
+    if risky:
+        print(f"{len(risky)} label(s) contain an abbreviation that may name a system, program or division. "
+              "Labels are never checked for leaks, so change these in people.toml:")
+        for lab in risky:
+            print(f"  {lab}")
     print("Review people.toml and terms.toml before the first real run: give organizations generic words you can read "
           "(for example 'the partner agency') and check that every label is unique.")
 

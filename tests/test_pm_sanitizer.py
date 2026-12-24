@@ -37,10 +37,13 @@ def run(*argv):
 class Script:
     """Answers prompts like a user would. name_or_word: answers for each
     sentence-start first name, in order. flags: answer per flagged token."""
-    def __init__(self, name_or_word=(), flags=None, label="", generic="the system"):
+    def __init__(self, name_or_word=(), flags=None, label="", generic="the system", find=(), batch="o"):
         self.now = list(name_or_word)
+        self.find = list(find)      # answers to "part of their name", then "Number"
+        self.batch = batch
+        self.labels = [label] if isinstance(label, str) else list(label)
         self.flags = flags or {}
-        self.label, self.generic, self.current = label, generic, None
+        self.generic, self.current = generic, None
         self.real_print = builtins.print
 
     def print(self, *a, **k):
@@ -55,7 +58,11 @@ class Script:
         if "[p]erson" in prompt:
             return self.flags.get(self.current, "k")
         if "Role label" in prompt:
-            return self.label
+            return self.labels.pop(0) if len(self.labels) > 1 else self.labels[0]
+        if "Part of their name" in prompt or prompt.strip().startswith("Number"):
+            return self.find.pop(0)
+        if "[a]llow all always" in prompt:
+            return self.batch
         if "Generic word" in prompt:
             return self.generic
         raise AssertionError(f"unexpected prompt: {prompt!r}")
@@ -99,6 +106,14 @@ class TestRosterImport(Base):
         self.assertIn("Dayna", next(p for p in lists.people if p["name"] == "Dana Okafor")["aliases"])
         self.assertEqual(set(lists.terms), {"Harbor City Water Authority", "Bluestone Systems"})
         self.assertEqual(len(set(lists.terms.values())), 2)
+
+    def test_warns_about_labels_with_abbreviations(self):
+        roster = self.work / "roster.md"
+        roster.write_text(roster.read_text() + "\n## More\n\n| Name | Title / Role | Organization | Canonical Form | Notes |\n"
+                          "|---|---|---|---|---|\n| Pia Lund | TPX SME | Bluestone Systems | Pia Lund | |\n")
+        out = self.import_roster()
+        self.assertIn("1 label(s) contain an abbreviation", out)
+        self.assertIn("  TPX SME", out)
 
     def test_reimport_keeps_labels(self):
         self.import_roster()
@@ -209,6 +224,60 @@ class TestRestore(Base):
         self.assertIn("Deleted the keys of 1 run", out)
         con = sqlite3.connect(self.home / "keys.sqlite")
         self.assertEqual(con.execute("select count(*) from keymap").fetchone()[0], 0)
+
+
+class TestV2(Base):
+    """Same-as answers, shared short names, the ordinary-words batch, sentence starts."""
+
+    def setUp(self):
+        super().setUp()
+        self.import_roster()
+        lists = ps.Lists(self.home)
+        lists.add_person("Ada Kim", "Analyst")
+        lists.add_person("Bo Kim", "Tester")
+
+    def test_check_flags_v2_items(self):
+        code, out = run("check", str(self.work / "meeting-v2.md"))
+        self.assertEqual(code, 1)
+        self.assertIn("'Brennan, William (Harbor City Water Authority)'", out)
+        self.assertIn("'Fenwick': capitalised word at the start of a sentence", out)   # was missed in 0.1
+        self.assertIn("'Danna': capitalised word at the start of a sentence", out)
+        self.assertIn("'Kim': name shared by 2 listed people (Analyst, Tester)", out)
+        self.assertIn("'Council': capitalised word mid-sentence", out)
+        self.assertNotIn("'AI'", out)
+        self.assertNotIn("'SMEs'", out)
+
+    def test_same_as_batch_and_shared_name(self):
+        sc = Script(batch="a",
+                    flags={"Danna": "s", "Fenwick": "p", "Kim": "s"},
+                    label=["unused"],
+                    find=["brennan", "1", "okafor", "1", "Bo", "1"])
+        # Speaker prompt: "s" -> pick Brennan. Fenwick: "Database Administrator" is taken, so
+        # the tool asks again; "Fenwick Lead" holds the name, so it asks again and gets "Grants Lead".
+        sc.labels = ["s", "Database Administrator", "Fenwick Lead", "Grants Lead"]
+        with sc.patch():
+            code, out = run("meeting", str(self.work / "meeting-v2.md"))
+        self.assertEqual(code, 0, out)
+        self.assertIn("is already Will Brennan's label", out)
+        txt = (self.work / "meeting-v2-sanitized.txt").read_text()
+        self.assertIn("Database Administrator 0:40", txt)                  # speaker matched by alias
+        self.assertIn("Integration Lead here", txt)                        # misheard name -> alias
+        self.assertIn("contains part of the name", out)
+        self.assertIn("Grants Lead asked about the AI pilot", txt)
+        self.assertIn("Tester said the replica is slow. I think Tester means", txt)
+        self.assertIn("the Youth Council today", txt)                      # allowed in the batch
+        # Aliases are saved for next time; the shared short name is not.
+        lists = ps.Lists(self.home)
+        brennan = next(p for p in lists.people if p["name"] == "Will Brennan")
+        self.assertIn("Brennan, William (Harbor City Water Authority)", brennan["aliases"])
+        dana = next(p for p in lists.people if p["name"] == "Dana Okafor")
+        self.assertIn("Danna", dana["aliases"])
+        self.assertEqual(lists.run_names, {})
+        self.assertIn("Council", lists.allow)
+        code, out = run("check", str(self.work / "meeting-v2.md"))
+        self.assertIn("'Kim': name shared by 2", out)                     # asked again next run
+        self.assertNotIn("'Danna'", out)
+        self.assertNotIn("Brennan, William", out)
 
 
 if __name__ == "__main__":
