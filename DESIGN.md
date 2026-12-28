@@ -107,3 +107,12 @@ All design questions are decided. Next: build, with made-up test transcripts, in
 | `import-roster` removes such parts from new labels ("TPX SME" becomes "SME"), splits "Company / Product (vendor)" into separate terms, and takes only name-like quoted text as an alias | Less hand editing, and organization names now match the way people say them. |
 | Names such as eTool and B2Tool are flagged | The old pattern needed a capital first letter. |
 | The default title "Meeting" is not flagged; a title you give is still checked | It asked a pointless question on every run. |
+
+## Changes in 0.2.2
+
+| Change | Why |
+|---|---|
+| `u`: a real person the user cannot identify becomes "a colleague" for this run | The only quick answer was `k`, which leaves the name in the output. The README wrongly advised it. |
+| Context lines show the inserted labels, and mark the word with `>>` and `<<` | 0.2.1 showed `xxxx` in place of labels. |
+| "Name" and "Name's" are one question; an alias is saved without the 's | Fewer questions. |
+| A misheard first and last name side by side give one label | "Lead Lead" read badly. |

@@ -47,7 +47,7 @@ class Script:
         self.real_print = builtins.print
 
     def print(self, *a, **k):
-        m = re.match(r"\s+'(.+?)': ", " ".join(str(x) for x in a))
+        m = re.match(r"\s+(?:\d+ of \d+  )?['\"](.+?)['\"]: ", " ".join(str(x) for x in a))
         if m:
             self.current = m.group(1)
         self.real_print(*a, **k)
@@ -250,6 +250,41 @@ class TestLabelLeaks(Base):
         code, out = run("check", f)
         self.assertIn("'eTidePool'", out)
         self.assertIn("'B2Tide'", out)
+
+
+class TestAnswers(Base):
+    """0.2.2: unknown person, possessives, readable context, doubled names."""
+
+    def go(self, text, **kw):
+        self.import_roster()
+        f = self.work / "m.md"
+        f.write_text("**Meeting Start:** 3/4/2026, 9:59:40 AM\n\n**Okafor, Dana** (10:00:05 AM):\n> " + text + "\n")
+        with Script(**kw).patch():
+            code, out = run("meeting", str(f))
+        self.assertEqual(code, 0, out)
+        return out, (self.work / "m-sanitized.txt").read_text()
+
+    def test_unknown_person_is_replaced_for_this_run_only(self):
+        out, txt = self.go("I spoke with Fenwick and saw Fenwick's plan.", flags={"Fenwick": "u"})
+        self.assertIn("I spoke with a colleague and saw a colleague's plan.", txt)
+        self.assertNotIn("\"Fenwick's\": ", out)                  # settled by the first answer
+        code, out = run("check", str(self.work / "m.md"))
+        self.assertIn("'Fenwick'", out)
+
+    def test_possessive_alone_becomes_an_alias_without_s(self):
+        out, txt = self.go("We used Danna's notes.", flags={"Danna's": "s"}, find=["okafor", "1"])
+        self.assertIn("We used Integration Lead's notes.", txt)
+        dana = next(p for p in ps.Lists(self.home).people if p["name"] == "Dana Okafor")
+        self.assertIn("Danna", dana["aliases"])
+
+    def test_context_shows_labels_and_marks_the_word(self):
+        out, _ = self.go("Then Marisol asked Fenwick about it.", flags={"Fenwick": "u"})
+        self.assertIn("Then Developer asked >>Fenwick<< about it.", out)
+
+    def test_two_misheard_names_give_one_label(self):
+        _, txt = self.go("I asked Danna Okkafor about it.", flags={"Danna": "s", "Okkafor": "s"},
+                         find=["okafor", "1", "okafor", "1"])
+        self.assertIn("I asked Integration Lead about it.", txt)
 
 
 class TestRestore(Base):

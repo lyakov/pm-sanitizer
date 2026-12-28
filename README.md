@@ -49,13 +49,14 @@ The tool stops and asks when it finds:
 - capitalised words that also appear in lower case in the same meeting ("Council" and "council"): it lists them together, and you allow them all or go one by one;
 - anything else the leak check flags. Your choices:
   - `s` same as a listed person: for a misheard or short name ("Danna", "Bo"). It is saved as an alias, so it is replaced in every later meeting. A short name that two listed people share ("Lund") is only used for this run, and you are asked again next time;
+  - `u` a real person you cannot identify: becomes "a colleague" in this run;
   - `p` a new person, with a role label no one else has (the label may not contain the name);
   - `t` a term, with a generic word (systems, programs, organizations);
-  - `a` allow always (saved in `allow.toml`), `k` keep for this run only, `q` quit.
+  - `a` allow always (saved in `allow.toml`), `k` keep for this run only (the word stays in the output), `q` quit.
 
 Nothing is written until every item is resolved. `--no-prompt` stops instead of asking.
 
-Outputs go next to the input: `meeting-sanitized.txt` (trashcan-ai) and `meeting-lab.md` (mac-mini-ai-lab). Times are relative to the first turn (`0:00`, `1:57`). The title line holds the run ID, for example `[R-20261224-120049-987f]`. Read the output once before copying it anywhere.
+Outputs go next to the input: `meeting-sanitized.txt` (trashcan-ai) and `meeting-lab.md` (mac-mini-ai-lab). Times are relative to the first turn (`0:00`, `1:57`). The title line holds the run ID, for example `[R-20261224-120049-987f]`. Read the output once before copying it anywhere. The check cannot see misheard names written in lower case; if you find one, add it to that person's `aliases` in `people.toml` and run the meeting again.
 
 ## First run on real data
 
@@ -65,7 +66,7 @@ Every answer except "keep this run" is saved in your private folder, so the next
 
 - Run `check` first to see the full list without answering anything.
 - Add the people you meet often to the roster and run `import-roster` again before the first meeting. That is quicker than labelling them one at a time.
-- When a misheard name ("Danna", "Dena") is a listed person, use `s`. When in doubt about who it is, use `k` and fix the list later.
+- When a misheard name ("Danna", "Dena") is a listed person, use `s`. When it is a real person but you are not sure who, use `u`. Do not use `k` for a name: `k` leaves the word in the output.
 - Allow harmless abbreviations always (`a`). Make system and program names terms (`t`), because they can identify your organization.
 
 ## Put real names back

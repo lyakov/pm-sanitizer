@@ -27,7 +27,8 @@ import sys
 import tomllib
 from pathlib import Path
 
-VERSION = "0.2.1"
+VERSION = "0.2.2"
+SOMEONE = "a colleague"     # stands for a real person the user cannot identify
 RUN_RE = re.compile(r"\bR-\d{8}-\d{6}-[0-9a-f]{4}\b")
 
 # First names that are also ordinary English words: never replaced blindly.
@@ -302,6 +303,9 @@ def replace_text(text, lists, counts, ambiguous_hits, turn=0):
             continue
         text, n = word_re(form).subn(lab, text)
         counts["people"] += n
+    for lab in {lab for _, lab, _ in lists.forms()}:   # first and last name both misheard: one label, not two
+        if lab + " " + lab in text:
+            text = re.sub(r"(?<![\w-])" + re.escape(lab) + r"(?: " + re.escape(lab) + r")+(?![\w-])", lambda m: lab, text)
     for real in sorted(lists.terms, key=len, reverse=True):
         rx = re.compile(r"(?<![\w-])" + re.escape(real) + r"(?![\w-])", re.I)
         text, n = rx.subn(lists.terms[real], text)
@@ -359,7 +363,8 @@ def leak_check(turn_texts, lists):
     flags = {}
 
     def add(tok, kind, i, text, pos):
-        snip = text[max(0, pos - 40):pos + len(tok) + 40].replace("\n", " ")
+        shown = turn_texts[i]
+        snip = (shown[max(0, pos - 40):pos] + ">>" + tok + "<<" + shown[pos + len(tok):pos + len(tok) + 40]).replace("\n", " ")
         flags.setdefault(tok, (kind, []))[1].append((i, snip))
 
     names = {f for f, _, _ in lists.forms()}
@@ -564,32 +569,44 @@ def sanitize(path, lists, no_prompt, title):
             for tok, (kind, hits) in sorted(flags.items()):
                 print(f"  {tok!r}: {kind}, {len(hits)} time(s)")
             sys.exit("Stopped: resolve these first (run without --no-prompt, or edit your lists). Nothing was written.")
-        for tok, (kind, hits) in sorted(flags.items()):
-            print(f"\n  {tok!r}: {kind}, {len(hits)} time(s)")
+        replaced = set()
+        order = sorted(flags.items())
+        for n, (tok, (kind, hits)) in enumerate(order, 1):
+            base = re.sub(r"['\u2019]s$", "", tok)
+            if base in replaced:
+                continue   # "Danna's" is settled by the answer for "Danna"
+            print(f"\n  {n} of {len(order)}  {tok!r}: {kind}, {len(hits)} time(s)")
             for _, snip in hits[:3]:
                 print(f"     ...{snip}...")
             while True:   # every flag must end resolved; nothing is written while one is open
-                a = ask("  [s]ame as a listed person  [p]erson (new)  [t]erm  [a]llow always  [k]eep this run  [q]uit: ",
-                        {"s", "p", "t", "a", "k", "q"})
+                a = ask("  [s]ame as a listed person  [p]erson (new)  [u]nknown person  [t]erm  [a]llow always  "
+                        "[k]eep this run  [q]uit: ", {"s", "p", "u", "t", "a", "k", "q"})
                 if a == "q":
                     sys.exit("Stopped. Nothing was written.")
                 if a == "s":
                     person = pick_person(lists)
                     if person:
-                        if tok in lists.shared_forms():
-                            lists.run_names[tok] = person["label"]   # shared short name: this run only
+                        if base in lists.shared_forms():
+                            lists.run_names[base] = person["label"]   # shared short name: this run only
                         else:
-                            lists.add_alias(tok, person)
+                            lists.add_alias(base, person)
+                        replaced.add(base)
                         break
                 elif a == "p":
-                    lab = ask_new_label(lists, tok)
+                    lab = ask_new_label(lists, base)
                     if lab:
-                        lists.add_person(tok, lab)
+                        lists.add_person(base, lab)
+                        replaced.add(base)
                         break
+                elif a == "u":
+                    lists.run_names[base] = SOMEONE   # a real person, but who? This run only.
+                    replaced.add(base)
+                    break
                 elif a == "t":
                     gen = input("    Generic word: ").strip()
                     if gen:
-                        lists.add_term(tok, gen)
+                        lists.add_term(base, gen)
+                        replaced.add(base)
                         break
                 elif a == "a":
                     lists.add_allow(tok)
