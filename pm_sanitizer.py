@@ -27,7 +27,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 RUN_RE = re.compile(r"\bR-\d{8}-\d{6}-[0-9a-f]{4}\b")
 
 # First names that are also ordinary English words: never replaced blindly.
@@ -320,19 +320,41 @@ LEAK_PATTERNS = [
 ]
 
 
-def label_words(lists):
-    words = set()
+# Abbreviations that name a role, not a system or an agency.
+ROLE_ABBREVIATIONS = {"PM", "BA", "QA", "DBA", "IT", "SME", "SMEs", "UX", "UI", "AI", "VP", "HR"}
+
+
+def abbreviations(label):
+    """Parts of a role label that look like a system, program or agency: AMX, R&Q, ToolName."""
+    return [m.group(0) for m in re.finditer(r"[A-Za-z0-9]+(?:&[A-Za-z0-9]+)*", label)
+            if m.group(0) not in ROLE_ABBREVIATIONS
+            and ("&" in m.group(0) or re.search(r"[A-Za-z0-9][A-Z]|\d{2}", m.group(0)))]
+
+
+def risky_labels(lists):
+    """{label: what is wrong} for labels that could name a system, a program or an organization."""
+    bad = {}
     for p in lists.people:
-        words |= set(p["label"].split())
-    for g in lists.terms.values():
-        words |= set(g.split())
-    words |= {"Unknown", "Speaker"}
-    return words
+        lab = p["label"]
+        hits = [a for a in abbreviations(lab) if a not in lists.allow]
+        hits += [t for t in lists.terms if re.search(r"(?<![\w-])" + re.escape(t) + r"(?![\w-])", lab, re.I)]
+        if hits:
+            bad[lab] = sorted(set(hits))
+    return bad
+
+
+def mask_inserted(text, lists):
+    """Hide the labels and generic words this tool put in, as whole phrases only. The single
+    words inside them stay checked: a label "TPX SME" must not make "TPX" safe in the text."""
+    phrases = {p["label"] for p in lists.people} | set(lists.terms.values())
+    for ph in sorted(phrases, key=len, reverse=True):
+        text = word_re(ph).sub(lambda m: "x" * len(m.group(0)), text)
+    return text
 
 
 def leak_check(turn_texts, lists):
     """Return {token: (kind, [(turn index, snippet)])} for anything that may identify someone."""
-    ok = BUILTIN_ALLOW | lists.allow | label_words(lists)
+    ok = BUILTIN_ALLOW | lists.allow
     lower = set(re.findall(r"\b[a-z][a-z'-]*\b", " ".join(turn_texts)))
     flags = {}
 
@@ -344,6 +366,7 @@ def leak_check(turn_texts, lists):
     shared = {f: labs for f, labs in lists.shared_forms().items() if f not in lists.run_names}
     kept = sorted((t for t in lists.allow if not t.isalpha()), key=len, reverse=True)
     for i, text in enumerate(turn_texts):
+        text = mask_inserted(text, lists)
         for t in kept:   # a kept code like "AB-12" must not raise "AB" again
             text = word_re(t).sub(lambda m: " " * len(m.group(0)), text)
         for f in names:
@@ -363,7 +386,7 @@ def leak_check(turn_texts, lists):
         for m in re.finditer(r"\b[A-Z]{2,8}s?\b", text):
             if m.group(0) not in ok:
                 add(m.group(0), "abbreviation (agency, system or project?)", i, text, m.start())
-        for m in re.finditer(r"\b[A-Z][a-z]+[A-Z][A-Za-z]*\b", text):      # TidePortal, McKenzie
+        for m in re.finditer(r"\b(?=\w*[a-z0-9][A-Z])[A-Za-z]\w*\b", text):   # TidePortal, eTool, B2Tool
             if m.group(0) not in ok:
                 add(m.group(0), "word with inner capitals (a product or a name?)", i, text, m.start())
         for m in re.finditer(r"\b[A-Z][a-z]+(?:[-'][A-Z]?[a-z]+)?\b", text):
@@ -507,7 +530,7 @@ def sanitize(path, lists, no_prompt, title):
     text = raw_bytes.decode("utf-8-sig", errors="replace")
     start, turns = parse_teams_md(text)
     speakers = resolve_speakers(turns, lists, no_prompt)
-    title = title or "Meeting"
+    given_title, title = bool(title), title or "Meeting"
     for _ in range(20):
         counts = {"people": 0, "terms": 0}
         amb = set()
@@ -523,7 +546,7 @@ def sanitize(path, lists, no_prompt, title):
                 a = ask(f"  Is this '{form}' the [n]ame or the [w]ord? ", {"n", "w"})
                 lists.amb[(turn, form, k)] = a == "n"
             continue
-        flags = leak_check([out_title] + texts, lists)
+        flags = leak_check(([out_title] if given_title else []) + texts, lists)
         if not flags:
             break
         print(f"\nLeak check: {len(flags)} item(s) to resolve (shown here only, never saved).")
@@ -627,6 +650,12 @@ def write_outputs(res, lists, src, kind, home):
     print("Check the output once before copying it anywhere.")
 
 
+def print_risky(bad):
+    print(f"{len(bad)} role label(s) contain something that may name a system, program or organization:")
+    for lab, hits in sorted(bad.items()):
+        print(f"  {lab!r}: {', '.join(hits)}")
+
+
 def cmd_meeting(a):
     home = home_dir()
     lists = Lists(home)
@@ -634,6 +663,11 @@ def cmd_meeting(a):
     if shared:
         print("Note: these generic words stand for more than one real term, so restore cannot tell them apart: "
               + "; ".join(f"{g!r}" for g in shared))
+    bad = risky_labels(lists)
+    if bad:
+        print_risky(bad)
+        sys.exit("Stopped: labels go into the output as they are. Change these in people.toml first, or add a "
+                 "harmless abbreviation to allow.toml. Nothing was written.")
     res = sanitize(a.file, lists, a.no_prompt, a.title)
     write_outputs(res, lists, a.file, a.out, home)
 
@@ -653,7 +687,23 @@ def cmd_check(a):
         print(f"  speaker not in your list: {w!r}")
     for tok, (kind, hits) in sorted(flags.items()):
         print(f"  {tok!r}: {kind}, {len(hits)} time(s)")
-    sys.exit(1 if (unknown or flags or amb) else 0)
+    bad = risky_labels(lists)
+    if bad:
+        print_risky(bad)
+    sys.exit(1 if (unknown or flags or amb or bad) else 0)
+
+
+def neutral_title(title, orgs):
+    """A role label from a roster title, without system, program and organization names."""
+    t = re.sub(r"[^\w /&-]", "", title)
+    for o in sorted(orgs, key=len, reverse=True):
+        t = re.sub(r"(?<![\w-])" + re.escape(o) + r"(?![\w-])", " ", t, flags=re.I)
+    for a in abbreviations(t):
+        t = re.sub(r"(?<![A-Za-z0-9&])" + re.escape(a) + r"(?![A-Za-z0-9&])", " ", t)
+    t = re.sub(r"\s+", " ", t)
+    t = re.sub(r"^[\s/&-]+|[\s/&-]+$", "", t)
+    t = re.sub(r"\s*/[\s/&-]*", " / ", t)
+    return t or "Participant"
 
 
 def cmd_import_roster(a):
@@ -672,6 +722,8 @@ def cmd_import_roster(a):
             head = [c.lower() for c in cells]
             continue
         rows.append(dict(zip(head, cells)))
+    org_names = {x.strip() for r in rows for x in
+                 re.split(r"\s+/\s+", re.sub(r"\s*\([^)]*\)", "", r.get("organization") or "")) if x.strip()}
     have = {p["name"] for p in lists.people}
     used = {p["label"] for p in lists.people}
     added, flagged, orgs = 0, [], {}
@@ -681,18 +733,25 @@ def cmd_import_roster(a):
             continue
         title = (r.get("title / role") or r.get("title") or "").strip()
         org = (r.get("organization") or "").strip()
-        if org and org not in lists.terms and org not in orgs:
-            orgs[org] = f"Organization {chr(ord('A') + len(orgs))}"
+        for part in re.split(r"\s+/\s+", re.sub(r"\s*\([^)]*\)", "", org)):   # "Acme / AcmeTool (vendor)"
+            part = part.strip()
+            if part and part not in lists.terms and part not in orgs:
+                n = len(orgs)
+                while f"Organization {chr(ord('A') + n)}" in set(lists.terms.values()) | set(orgs.values()):
+                    n += 1
+                orgs[part] = f"Organization {chr(ord('A') + n)}"
         if name in have:
             continue
         unique = any(w in title.lower() for w in UNIQUE_TITLE_WORDS)
-        base = "Executive" if unique else (re.sub(r"[^\w /&-]", "", title).strip() or "Participant")
+        base = "Executive" if unique else neutral_title(title, set(lists.terms) | org_names)
         label, k = base, 1
         while label in used:          # a second person with the same role: "Developer B", "Developer C"
             k += 1
             label = f"{base} {chr(ord('A') + k - 1)}"
         used.add(label)
         aliases = re.findall(r"[\"\u201c]([^\"\u201d]+)[\"\u201d]", r.get("notes", ""))
+        # Only quoted text that looks like a name: one to three capitalised words.
+        aliases = [x for x in aliases if re.fullmatch(r"[A-Z][\w.'-]*(?: [A-Z][\w.'-]*){0,2}", x)]
         if r.get("name") and r["name"] != name:
             aliases.append(r["name"])
         lists.add_person(name, label, sorted(set(aliases)))
@@ -707,13 +766,10 @@ def cmd_import_roster(a):
         print(f"{len(flagged)} title(s) that point to one person became 'Executive...'. Edit people.toml to pick "
               "generic roles you like (for example 'Security Lead').")
     lists = Lists(home)
-    risky = sorted({p["label"] for p in lists.people
-                    if re.search(r"\b[A-Z][A-Z&]{1,7}\b|&", p["label"]) and p["label"] not in BUILTIN_ALLOW})
-    if risky:
-        print(f"{len(risky)} label(s) contain an abbreviation that may name a system, program or division. "
-              "Labels are never checked for leaks, so change these in people.toml:")
-        for lab in risky:
-            print(f"  {lab}")
+    bad = risky_labels(lists)
+    if bad:
+        print_risky(bad)
+        print("Change these in people.toml. The meeting command refuses to run until they are fixed.")
     print("Review people.toml and terms.toml before the first real run: give organizations generic words you can read "
           "(for example 'the partner agency') and check that every label is unique.")
 

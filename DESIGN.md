@@ -22,7 +22,7 @@ Turns real meeting transcripts (later email threads) into sanitized copies that 
 ## Private lists (TOML, one file per kind)
 
 - `people.toml`: each person maps to a role, with every spelling the transcript tool produces (`aliases = ["Lenny", "Leonid"]`). First names, last names and "Last, First (Org)" forms are matched.
-- `terms.toml`: agency, vendor, system and project names to generic words (`"ForMS" = "the field system"`), case-insensitive, whole words, longest match first.
+- `terms.toml`: agency, vendor, system and project names to generic words (`"TidePortal" = "the field system"`), case-insensitive, whole words, longest match first.
 - `allow.toml`: capitalized words that are fine to keep (job titles, weekdays, product-neutral words), so the leak check stays quiet about them.
 
 ## Steps
@@ -98,3 +98,12 @@ All design questions are decided. Next: build, with made-up test transcripts, in
 | New labels may not be taken and may not contain the person's name | A label with the name would leave the name in the output and loop the check. |
 | AI, SME, SMEs, FAQ always allowed | Common and harmless. |
 
+## Changes in 0.2.1
+
+| Change | Why |
+|---|---|
+| **Leak fixed:** words inside role labels and generic words are no longer treated as safe in the meeting text. Only the whole inserted phrase is skipped. | In 0.2.0 a label such as "TPX SME" made "TPX" pass the leak check anywhere in the meeting. |
+| The meeting command refuses to run while a label contains an abbreviation, a number or a listed organization | Labels go into the output as they are. 0.2.0 only warned at import. |
+| `import-roster` removes such parts from new labels ("TPX SME" becomes "SME"), splits "Company / Product (vendor)" into separate terms, and takes only name-like quoted text as an alias | Less hand editing, and organization names now match the way people say them. |
+| Names such as eTool and B2Tool are flagged | The old pattern needed a capital first letter. |
+| The default title "Meeting" is not flagged; a title you give is still checked | It asked a pointless question on every run. |

@@ -107,13 +107,23 @@ class TestRosterImport(Base):
         self.assertEqual(set(lists.terms), {"Harbor City Water Authority", "Bluestone Systems"})
         self.assertEqual(len(set(lists.terms.values())), 2)
 
-    def test_warns_about_labels_with_abbreviations(self):
+    def test_import_cleans_labels_orgs_and_aliases(self):
         roster = self.work / "roster.md"
         roster.write_text(roster.read_text() + "\n## More\n\n| Name | Title / Role | Organization | Canonical Form | Notes |\n"
-                          "|---|---|---|---|---|\n| Pia Lund | TPX SME | Bluestone Systems | Pia Lund | |\n")
-        out = self.import_roster()
-        self.assertIn("1 label(s) contain an abbreviation", out)
-        self.assertIn("  TPX SME", out)
+                          "|---|---|---|---|---|\n"
+                          "| Pia Lund | TPX SME | Fernhill / FernTool (vendor) | Pia Lund | Was \"organizer / lead\" before |\n"
+                          "| Ned Osei | R&Q / QXR-Data Integration | Fernhill | Ned Osei | |\n"
+                          "| Ula Brandt | 727 Fernhill Support | Fernhill | Ula Brandt | |\n")
+        self.import_roster()
+        lists = ps.Lists(self.home)
+        labels = {p["name"]: p["label"] for p in lists.people}
+        self.assertEqual(labels["Pia Lund"], "SME")
+        self.assertEqual(labels["Ned Osei"], "Data Integration")
+        self.assertEqual(labels["Ula Brandt"], "Support")
+        self.assertIn("Fernhill", lists.terms)
+        self.assertIn("FernTool", lists.terms)
+        self.assertEqual(next(p for p in lists.people if p["name"] == "Pia Lund")["aliases"], [])
+        self.assertEqual(ps.risky_labels(lists), {})
 
     def test_reimport_keeps_labels(self):
         self.import_roster()
@@ -190,6 +200,56 @@ class TestMeeting(Base):
         code, out = run("runs")
         self.assertNotEqual(code, 0)
         self.assertIn("inside a Git working tree", out)
+
+
+class TestLabelLeaks(Base):
+    """0.2.0 treated every word of every label as safe in the meeting text."""
+
+    def write(self, label, text):
+        lists = ps.Lists(self.home if self.home.exists() else ps.home_dir())
+        lists.add_person("Pia Lund", label)
+        f = self.work / "m.md"
+        f.write_text("**Meeting Start:** 3/4/2026, 9:59:40 AM\n\n**Lund, Pia** (10:00:05 AM):\n> " + text + "\n")
+        return str(f)
+
+    def test_words_inside_labels_stay_checked(self):
+        f = self.write("TPX SME", "We moved the TPX server. Then Pia agreed.")
+        code, out = run("check", f)
+        self.assertEqual(code, 1)
+        self.assertIn("'TPX': abbreviation", out)
+        self.assertIn("'TPX SME': TPX", out)
+
+    def test_meeting_refuses_risky_label(self):
+        f = self.write("TPX SME", "All good here.")
+        code, out = run("meeting", f)
+        self.assertNotEqual(code, 0)
+        self.assertIn("Nothing was written", out)
+        self.assertFalse((self.work / "m-sanitized.txt").exists())
+
+    def test_label_with_organization_name_is_risky(self):
+        self.import_roster()
+        f = self.write("Bluestone Systems Lead", "All good here.")
+        code, out = run("meeting", f)
+        self.assertNotEqual(code, 0)
+        self.assertIn("'Bluestone Systems Lead': Bluestone Systems", out)
+
+    def test_inserted_labels_and_default_title_are_not_flagged(self):
+        f = self.write("Release Manager", "I asked Pia about it. We agreed.")
+        code, out = run("meeting", f, "--no-prompt")
+        self.assertEqual(code, 0, out)
+        self.assertIn("I asked Release Manager about it.", (self.work / "m-sanitized.txt").read_text())
+
+    def test_given_title_is_checked(self):
+        f = self.write("Release Manager", "All good here.")
+        code, out = run("meeting", f, "--no-prompt", "--title", "Notes on TidePortal")
+        self.assertNotEqual(code, 0)
+        self.assertIn("'TidePortal'", out)
+
+    def test_inner_capitals_and_digit_names(self):
+        f = self.write("Release Manager", "We use eTidePool and B2Tide daily.")
+        code, out = run("check", f)
+        self.assertIn("'eTidePool'", out)
+        self.assertIn("'B2Tide'", out)
 
 
 class TestRestore(Base):

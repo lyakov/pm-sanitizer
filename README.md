@@ -26,7 +26,7 @@ The design and the reasons behind each rule are in [DESIGN.md](DESIGN.md).
    python pm_sanitizer.py import-roster C:\path\to\roster.md
    ```
 
-   This writes `people.toml` and `terms.toml` to `%USERPROFILE%\.pm-sanitizer`. Open them in Notepad and check them: every label must be unique, organizations should get words you can read ("the partner agency" reads better than "Organization A"), and titles that point to one person should be generic.
+   This writes `people.toml` and `terms.toml` to `%USERPROFILE%\.pm-sanitizer`. Open them in Notepad and check them: every label must be unique and must not name a system or organization (the tool refuses to run otherwise), organizations should get words you can read ("the partner agency" reads better than "Organization A"), and titles that point to one person should be generic.
 
    ```powershell
    notepad $env:USERPROFILE\.pm-sanitizer\people.toml
