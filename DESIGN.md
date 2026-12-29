@@ -21,7 +21,7 @@ Turns real meeting transcripts (later email threads) into sanitized copies that 
 
 ## Private lists (TOML, one file per kind)
 
-- `people.toml`: each person maps to a role, with every spelling the transcript tool produces (`aliases = ["Lenny", "Leonid"]`). First names, last names and "Last, First (Org)" forms are matched.
+- `people.toml`: each person maps to a role, with every spelling the transcript tool produces (`aliases = ["Dayna", "Dana O."]`). First names, last names and "Last, First (Org)" forms are matched.
 - `terms.toml`: agency, vendor, system and project names to generic words (`"TidePortal" = "the field system"`), case-insensitive, whole words, longest match first.
 - `allow.toml`: capitalized words that are fine to keep (job titles, weekdays, product-neutral words), so the leak check stays quiet about them.
 
